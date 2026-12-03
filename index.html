@@ -408,8 +408,9 @@ const vKey=id=>OLDKEY+'.'+id;
 const normPlaca=s=>String(s||'').toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,8);
 const fPlaca=p=>/^[A-Z]{3}\d{3}$/.test(p)?p.slice(0,3)+' '+p.slice(3):p;
 const curVeh=()=>G.list.find(v=>v.id===G.active)||null;
-function loadGarage(){try{const o=JSON.parse(localStorage.getItem(GKEY)||'null');if(o&&Array.isArray(o.list)){G.list=o.list.filter(v=>v&&v.id&&v.placa).map(v=>({id:String(v.id),placa:normPlaca(v.placa),alias:String(v.alias||'').slice(0,60),ts:+v.ts||0}));G.active=G.list.some(v=>v.id===o.active)?o.active:(G.list[0]||{}).id||null}}catch(e){}}
-function saveGarage(){try{localStorage.setItem(GKEY,JSON.stringify(G))}catch(e){}}
+function loadGarage(){try{const o=JSON.parse(localStorage.getItem(GKEY)||'null');if(o&&Array.isArray(o.list)){G.list=o.list.filter(v=>v&&v.id&&v.placa).map(v=>({id:String(v.id),placa:normPlaca(v.placa),alias:String(v.alias||'').slice(0,60),ts:+v.ts||0}));G.active=G.list.some(v=>v.id===o.active)?o.active:(G.list[0]||{}).id||null;G.updated=+o.updated||0}}catch(e){}}
+// changed=true cuando cambia la lista (agregar, editar, eliminar): se marca la hora y se sube a la cuenta
+function saveGarage(changed){if(changed){G.updated=Date.now();pushGarage()}try{localStorage.setItem(GKEY,JSON.stringify(G))}catch(e){}}
 const CATS={i:['Entrega diaria','Bonificación','Otros ingresos'],g:['Mantenimiento','Repuestos','Llantas','Lavado','Combustible','SOAT y seguros','Impuestos','Revisión técnico-mecánica','Administración empresa','Parqueadero','Multas','Otros gastos']};
 function blank(){return {v:1,updated:0,demo:false,movs:[],cats:JSON.parse(JSON.stringify(CATS)),credito:null,pagos:[],cfg:{moneda:'COP',tio:12,valorTaxi:null,valorComercial:null,entrega:120000,persp:'propio',residual:true}}}
 let S, storeOK=true;
@@ -505,19 +506,36 @@ function analyze(){const cr=S.credito,cfg=S.cfg,ci=credInfo();const vt=+cfg.valo
 let DB=null,UID=null,lastSent={},pushing=false,pushAgain=false,pushT=null;
 function setSync(cls,txt){const e=$('#sync');e.className='sync '+cls;$('#syncT').textContent=txt}
 function chunks(){const o={meta:{updated:S.updated,years:[],data:JSON.stringify({cats:S.cats,credito:S.credito,pagos:S.pagos,cfg:S.cfg})}};const by={};for(const m of S.movs){(by[m.f.slice(0,4)]=by[m.f.slice(0,4)]||[]).push([m.id,m.t,m.f,m.c,m.d,m.a,m.ts])}for(const y in by){o['m'+y]={rows:JSON.stringify(by[y])};o.meta.years.push(y)}return o}
-const DP=()=>'v_'+G.active+'_';
+/* Documentos por vehículo: v_<id>_meta, v_<id>_m<año>. Lista de vehículos: garage. Versión anterior (sin placa): meta, m<año>. */
+const DP=(id=G.active)=>'v_'+id+'_';
+const ucol=()=>DB.collection('data/users/'+UID);
 function cloudPush(){if(!DB||S.demo||!G.active)return;clearTimeout(pushT);pushT=setTimeout(doPush,1200)}
-async function doPush(){if(pushing){pushAgain=true;return}pushing=true;setSync('busy','Sincronizando…');try{const ch=chunks();const col=DB.collection('data/users/'+UID);
-  for(const k in ch){const body=k==='meta'?{years:ch.meta.years,data:ch.meta.data}:ch[k];const js=JSON.stringify(body);if(lastSent[k]===js)continue;await col.doc(DP()+k).set(k==='meta'?{...body,updated:S.updated}:body);lastSent[k]=js}
-  for(const k in lastSent){if(!(k in ch)){await col.doc(DP()+k).delete();delete lastSent[k]}}
-  setSync('ok','Sincronizado con tu cuenta')}catch(e){setSync('','Solo en este navegador');console.warn('sync',e)}pushing=false;if(pushAgain){pushAgain=false;doPush()}}
-async function cloudPull(first){if(!DB||!G.active)return;try{const col=DB.collection('data/users/'+UID);const meta=await col.doc(DP()+'meta').get();
-  if(!meta.exists){if(!S.demo&&(S.movs.length||S.credito))doPush();else setSync('ok','Sincronizado con tu cuenta');return}
-  const md=meta.data();if(S.demo||(+md.updated||0)>(S.updated||0)){const d=JSON.parse(md.data);const movs=[];for(const y of md.years||[]){const s=await col.doc(DP()+'m'+y).get();if(s.exists){for(const r of JSON.parse(s.data().rows))movs.push({id:r[0],t:r[1],f:r[2],c:r[3],d:r[4],a:r[5],ts:r[6]});lastSent['m'+y]=JSON.stringify(s.data())}}
-   S=normalize({...d,movs,updated:+md.updated});S.demo=false;lastSent.meta=JSON.stringify({years:md.years,data:md.data});persist();setNF();renderAll();if(!first||S.movs.length)toast('Datos actualizados desde tu cuenta')}
+async function doPush(){if(pushing){pushAgain=true;return}if(!G.active)return;pushing=true;setSync('busy','Sincronizando…');const pf=DP(),ls=lastSent;try{const ch=chunks();const col=ucol();
+  for(const k in ch){const body=k==='meta'?{years:ch.meta.years,data:ch.meta.data}:ch[k];const js=JSON.stringify(body);if(ls[k]===js)continue;await col.doc(pf+k).set(k==='meta'?{...body,updated:S.updated}:body);ls[k]=js}
+  for(const k in ls){if(!(k in ch)){await col.doc(pf+k).delete();delete ls[k]}}
+  setSync('ok','Sincronizado con tu cuenta')}catch(e){setSync('','Solo en este dispositivo');console.warn('sync',e)}pushing=false;if(pushAgain){pushAgain=false;doPush()}}
+async function readCloud(col,pf){const meta=await col.doc(pf+'meta').get();if(!meta.exists)return null;const md=meta.data();const d=JSON.parse(md.data);const movs=[],sent={};
+ for(const y of md.years||[]){const s=await col.doc(pf+'m'+y).get();if(s.exists){for(const r of JSON.parse(s.data().rows))movs.push({id:r[0],t:r[1],f:r[2],c:r[3],d:r[4],a:r[5],ts:r[6]});sent['m'+y]=JSON.stringify(s.data())}}
+ sent.meta=JSON.stringify({years:md.years,data:md.data});return {S:normalize({...d,movs,updated:+md.updated}),sent}}
+async function cloudPull(first){if(!DB||!G.active)return;const vid=G.active;try{const col=ucol();const meta=await col.doc(DP(vid)+'meta').get();if(G.active!==vid)return;
+  if(!meta.exists){if(S.movs.length||S.credito)doPush();else setSync('ok','Sincronizado con tu cuenta');return}
+  const md=meta.data();if((+md.updated||0)>(S.updated||0)){const r=await readCloud(col,DP(vid));if(G.active!==vid||!r)return;S=r.S;S.demo=false;lastSent=r.sent;persist();setNF();renderAll();if(!first||S.movs.length)toast('Datos de '+fPlaca(curVeh().placa)+' actualizados desde tu cuenta')}
   else if((+md.updated||0)<(S.updated||0))doPush();
-  setSync('ok','Sincronizado con tu cuenta')}catch(e){setSync('','Solo en este navegador');console.warn('pull',e)}}
-async function initCloud(){if(!window.claude||typeof window.claude.use!=='function')return;try{setSync('busy','Conectando…');const [db,user]=await Promise.all([window.claude.use('db'),window.claude.use('user')]);if(!db||!user){setSync('','Solo en este navegador');return}const id=await user.id();if(!id){setSync('','Solo en este navegador');return}DB=db;UID=id;await cloudPull(true);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')cloudPull(false)})}catch(e){setSync('','Solo en este navegador')}}
+  setSync('ok','Sincronizado con tu cuenta')}catch(e){setSync('','Solo en este dispositivo');console.warn('pull',e)}}
+let gT=null;
+function pushGarage(){if(!DB)return;clearTimeout(gT);gT=setTimeout(async()=>{try{await ucol().doc('garage').set({list:JSON.stringify(G.list),updated:G.updated||Date.now()})}catch(e){console.warn('garage',e)}},600)}
+async function syncGarage(){try{const g=await ucol().doc('garage').get();
+  if(g.exists){const gd=g.data(),up=+gd.updated||0;let rl=[];try{rl=JSON.parse(gd.list||'[]')}catch(e){}
+   if(up>(G.updated||0)&&Array.isArray(rl)){const had=G.list.length;G.list=rl.filter(v=>v&&v.id&&v.placa).map(v=>({id:String(v.id),placa:normPlaca(v.placa),alias:String(v.alias||'').slice(0,60),ts:+v.ts||0}));G.updated=up;
+    if(G.list.some(v=>v.id===G.active)){saveGarage();paintPlate()}else if(G.list.length){selectVeh(G.list[0].id,true);if(!had&&$('#sheet').classList.contains('on'))closeSheet()}else{G.active=null;KEY=OLDKEY;S=blank();setNF();saveGarage();paintPlate();renderAll()}}
+   else if(G.list.length&&(G.updated||0)>up)pushGarage()}
+  else if(G.list.length)pushGarage()}catch(e){console.warn('garage',e)}}
+async function initCloud(){if(!window.claude||typeof window.claude.use!=='function')return;try{setSync('busy','Conectando…');const [db,user]=await Promise.all([window.claude.use('db'),window.claude.use('user')]);if(!db||!user){setSync('','Solo en este dispositivo');return}const id=await user.id();if(!id){setSync('','Solo en este dispositivo');return}DB=db;UID=id;
+  await syncGarage();
+  // registros de la versión anterior guardados en la cuenta: se asignan a la primera placa que se registre
+  if(!G.list.length&&!PENDING){try{const r=await readCloud(ucol(),'');if(r&&(r.S.movs.length||r.S.credito)&&!G.list.length){PENDING=r.S;S=normalize(JSON.parse(JSON.stringify(PENDING)));setNF();renderAll();if($('#sheet').classList.contains('on'))openGarage()}}catch(e){console.warn('old',e)}}
+  if(G.list.length)await cloudPull(true);else setSync('ok','Conectado con tu cuenta');
+  document.addEventListener('visibilitychange',async()=>{if(document.visibilityState==='visible'){await syncGarage();cloudPull(false)}})}catch(e){setSync('','Solo en este dispositivo')}}
 
 /* ---------- descargas ---------- */
 async function saveFile(name,text){try{if(window.claude&&typeof window.claude.use==='function'){const dl=await Promise.race([window.claude.use('downloads'),new Promise(r=>setTimeout(()=>r(null),2500))]);if(dl){try{await dl.save({filename:name,data:text});toast('Archivo descargado: '+name);return}catch(e){if(e&&e.code==='declined'){toast('Descarga cancelada');return}}}}}catch(e){}
@@ -849,7 +867,7 @@ let PENDING=null; // registros de la versión anterior (sin placa) que se asigna
 function vehStats(v){if(v.id===G.active)return {n:S.movs.length,u:S.updated};try{const o=JSON.parse(localStorage.getItem(vKey(v.id))||'null');return {n:o&&Array.isArray(o.movs)?o.movs.length:0,u:o?+o.updated||0:0}}catch(e){return {n:0,u:0}}}
 function paintPlate(){const v=curVeh();$('#plateT').textContent=v?fPlaca(v.placa):'Sin placa';document.title=v?'TAXFIN · '+fPlaca(v.placa):'TAXFIN'}
 function selectVeh(id,quiet){const v=G.list.find(x=>x.id===id);if(!v)return;G.active=id;saveGarage();KEY=vKey(id);S=loadLocal()||blank();S.demo=false;setNF();Object.assign(F,{q:'',t:'',c:'',d1:'',d2:''});['fQ','fD1','fD2'].forEach(k=>{const e=$('#'+k);if(e)e.value=''});LIMIT=120;NEWID=null;lastSent={};paintPlate();renderAll();if(!quiet)toast('Vehículo '+fPlaca(v.placa));cloudPull(false)}
-function addVeh(placa,alias){const v={id:uid(),placa,alias,ts:Date.now()};G.list.push(v);saveGarage();
+function addVeh(placa,alias){const v={id:uid(),placa,alias,ts:Date.now()};G.list.push(v);saveGarage(true);
  if(PENDING){try{localStorage.setItem(vKey(v.id),JSON.stringify(PENDING))}catch(e){}const n=PENDING.movs.length;PENDING=null;selectVeh(v.id,true);toast(`Tus ${n} movimientos anteriores quedaron en ${fPlaca(placa)}`)}
  else selectVeh(v.id)}
 function vehForm(v){return `<form id="vF" novalidate><div class="fgrid"><label class="f"><span>Placa</span><input class="in mono" id="vP" maxlength="10" autocomplete="off" autocapitalize="characters" placeholder="Ej. ABC 123" value="${esc(v?fPlaca(v.placa):'')}" style="text-transform:uppercase;letter-spacing:.06em"></label>
@@ -859,7 +877,7 @@ function vehForm(v){return `<form id="vF" novalidate><div class="fgrid"><label c
 function bindVehForm(v){$('#vF').onsubmit=e=>{e.preventDefault();const p=normPlaca($('#vP').value),a=$('#vA').value.trim(),err=$('#vErr');
   if(p.length<4){err.textContent='Escribe una placa válida (letras y números, ej. ABC 123).';$('#vP').focus();return}
   if(G.list.some(x=>x.placa===p&&(!v||x.id!==v.id))){err.textContent='Esa placa ya está registrada.';$('#vP').focus();return}
-  if(v){v.placa=p;v.alias=a;saveGarage();paintPlate();toast('Vehículo actualizado');openGarage()}else{addVeh(p,a);closeSheet()}};
+  if(v){v.placa=p;v.alias=a;saveGarage(true);paintPlate();toast('Vehículo actualizado');openGarage()}else{addVeh(p,a);closeSheet()}};
  const c=$('#vCancel');if(c)c.onclick=()=>openGarage()}
 function openGarage(){
  if(!G.list.length){const n=PENDING?PENDING.movs.length:0;
@@ -870,9 +888,9 @@ function openGarage(){
   if(s){closeSheet();selectVeh(s.dataset.vs);return}
   if(ed){const v=G.list.find(q=>q.id===ed.dataset.ve);openSheet('Editar vehículo',vehForm(v));bindVehForm(v);return}
   if(x){const id=x.dataset.vx,v=G.list.find(q=>q.id===id);if(!armed[id]){armed[id]=1;x.innerHTML='¿Eliminar '+esc(fPlaca(v.placa))+'?';setTimeout(()=>{armed[id]=0;if(x.isConnected)x.innerHTML=IC.trash},4000);return}
-   const data=localStorage.getItem(vKey(id)),pos=G.list.indexOf(v),wasActive=G.active===id;G.list.splice(pos,1);try{localStorage.removeItem(vKey(id))}catch(e){}
+   const data=localStorage.getItem(vKey(id)),pos=G.list.indexOf(v),wasActive=G.active===id;G.list.splice(pos,1);try{localStorage.removeItem(vKey(id))}catch(e){}saveGarage(true);
    if(wasActive){if(G.list.length)selectVeh(G.list[0].id,true);else{G.active=null;KEY=OLDKEY;S=blank();setNF();saveGarage();paintPlate();renderAll()}}else saveGarage();
-   const undo=()=>{G.list.splice(pos,0,v);try{if(data)localStorage.setItem(vKey(id),data)}catch(e){}saveGarage();if(wasActive)selectVeh(id,true);else openGarage()};
+   const undo=()=>{G.list.splice(pos,0,v);try{if(data)localStorage.setItem(vKey(id),data)}catch(e){}saveGarage(true);if(wasActive)selectVeh(id,true);else openGarage()};
    if(G.list.length)openGarage();else closeSheet();toast('Vehículo '+fPlaca(v.placa)+' eliminado',undo)}}}
 $('#btnPlate').onclick=openGarage;
 
@@ -890,7 +908,7 @@ $('#tabsTop').innerHTML=navHTML();$('#tabsBot').innerHTML=navHTML();
 go((location.hash||'').slice(1)||'resumen',false);
 paintPlate();
 if(!storeOK)setSync('','Sin almacenamiento en este dispositivo');
-if(!G.list.length)setTimeout(openGarage,300);
+if(!G.list.length)setTimeout(()=>{if(!G.list.length)openGarage()},window.claude&&typeof window.claude.use==='function'?900:300);
 initCloud();
 }
 </script>

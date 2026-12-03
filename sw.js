@@ -1,5 +1,5 @@
 // TAXFIN service worker: la app funciona sin conexión.
-const VERSION = 'taxfin-v1';
+const VERSION = 'taxfin-v2';
 const SHELL = [
   './',
   './index.html',
